@@ -19,6 +19,15 @@ export type AtmosphereKind =
 export type AtmosphereGroup = 'Atmosphere' | 'Particles' | 'Weather' | 'Lighting';
 export type AtmosphereTarget = 'scene' | 'layers';
 
+export const atmospherePresets = {
+  'low-mist': { kind: 'fog', name: 'Low Mist', description: 'Soft mist along the ground or water.' },
+  'light-drizzle': { kind: 'rain', name: 'Light Drizzle', description: 'Fine rain with a gentle slant.' },
+  'fireflies-at-dusk': { kind: 'fireflies', name: 'Fireflies at Dusk', description: 'Sparse, warm pulses of light.' },
+  'focus-on-a-layer': { kind: 'depthBlur', name: 'Focus on a Layer', description: 'Keep a chosen layer sharp.' },
+} as const satisfies Record<string, { kind: AtmosphereKind; name: string; description: string }>;
+
+export type AtmospherePreset = keyof typeof atmospherePresets;
+
 export const atmosphereNames: Record<AtmosphereKind, string> = {
   fog: 'Ground Fog',
   haze: 'Atmospheric Haze',
@@ -80,10 +89,12 @@ export const atmosphereDescriptions: Record<AtmosphereKind, string> = {
 export interface AtmosphereEffect {
   id: string;
   kind: AtmosphereKind;
+  preset?: AtmospherePreset;
+  focusLayerId?: string;
   start: number;
   duration: number;
   enabled?: boolean;
-  /** Repeats the internal cycle inside the clip; the timeline clip stays finite. */
+  /** Oscillates cloud movement. Other effects retain this field for saved-project compatibility. */
   loop?: boolean;
   seed?: number;
   target?: AtmosphereTarget;
@@ -202,7 +213,7 @@ const defaults: Record<AtmosphereKind, Partial<AtmosphereEffect>> = {
   rays: { loop: true, originX: .7, originY: .04, angle: 112, count: 4, width: 6, rayLength: 90, spread: 34, opacity: .18, vary: .4, speed: .04, color: '#fff2cc' },
   dust: { loop: true, count: 36, sizeMin: 2, sizeMax: 7, opacityMin: .2, opacityMax: .6, speed: 18, direction: 90, lifetime: 10, depthSpread: .6, drift: .5, regionX: 0, regionY: 0, regionWidth: 1, regionHeight: 1, color: '#f2e6c8' },
   depthBlur: { loop: false, focus: .55, range: .22, strength: 6, falloff: 1.2, animate: false, focusEnd: .8 },
-  light: { loop: true, brightness: 1.05, amount: .12, speed: .07, irregular: .3, period: 12, color: '#ffe6bd' },
+  light: { loop: true, brightness: 1, amount: .12, speed: .07, irregular: .3, period: 12, color: '#ffe6bd' },
   defocus: { loop: false, strength: 5, softness: .6, depthThreshold: .78, animate: false, amount: .4 },
   leaves: { loop: true, count: 12, sizeMin: 16, sizeMax: 34, opacityMin: .35, opacityMax: .8, speed: 40, direction: 90, rotationSpeed: 25, lifetime: 12, drift: .6, depthSpread: .6, regionX: 0, regionY: 0, regionWidth: 1, regionHeight: 1, color: '#ffffff' },
   foliage: { loop: true, direction: 0, strength: 3.5, speed: .3, gust: .35, phase: 0, spread: 40, movement: 4, pivotX: .5, pivotY: 1 },
@@ -224,6 +235,10 @@ export const regionCompatibleKinds: AtmosphereKind[] =
 
 /** Effects that import a region from the Region Selector tool. */
 export const supportsRegionSelector = (kind: AtmosphereKind): boolean => regionCompatibleKinds.includes(kind);
+
+export function atmosphereOscillates(effect: AtmosphereEffect): boolean {
+  return effect.kind === 'clouds' && (effect.loop !== false || effect.tileable === true);
+}
 
 export function atmosphereDefaults(kind: AtmosphereKind): Partial<AtmosphereEffect> {
   const base: Partial<AtmosphereEffect> = {
@@ -286,6 +301,12 @@ export function validateAtmosphere(scene: CameraSceneConfig): void {
         target, layerIds,
         color: color(raw.color, String(d.color ?? '#ffffff')),
       };
+      if (raw.preset && Object.hasOwn(atmospherePresets, raw.preset) && atmospherePresets[raw.preset].kind === kind) {
+        effect.preset = raw.preset;
+      }
+      if (kind === 'depthBlur' && typeof raw.focusLayerId === 'string' && scene.layers.some(layer => layer.id === raw.focusLayerId)) {
+        effect.focusLayerId = raw.focusLayerId;
+      }
       if (kind === 'fog') Object.assign(effect, {
         density: range(pick('density'), 0, 1, 'fog.density'), opacity: range(pick('opacity'), 0, .9, 'fog.opacity'),
         softness: range(pick('softness'), 0, 1, 'fog.softness'), coverage: range(pick('coverage'), .1, 1, 'fog.coverage'),
@@ -331,11 +352,13 @@ export function validateAtmosphere(scene: CameraSceneConfig): void {
         });
         if (kind === 'rain') Object.assign(effect, {
           angle: range(pick('angle') ?? 12, -60, 60, 'rain.angle'),
+          opacity: range(pick('opacity'), 0, 1, 'rain.opacity'),
           streakLength: range(pick('streakLength') ?? 22, 2, 80, 'rain.streakLength'),
           streakWidth: range(pick('streakWidth') ?? 1.4, .5, 6, 'rain.streakWidth'),
           droplets: range(pick('droplets') ?? .3, 0, 1, 'rain.droplets'),
           regionHeight: range(pick('regionHeight') ?? 1, .1, 1, 'rain.regionHeight'),
         });
+        if (kind === 'fireflies') effect.opacity = range(pick('opacity'), 0, 1, 'fireflies.opacity');
         if (kind === 'snow') Object.assign(effect, { mode: raw.mode === 'ash' ? 'ash' : 'snow' });
         if (kind === 'leaves') textureLayerId = textureLayerId ?? scene.layers[scene.layers.length - 1]?.id;
       } else if (kind === 'depthBlur') Object.assign(effect, {
@@ -344,7 +367,7 @@ export function validateAtmosphere(scene: CameraSceneConfig): void {
         animate: raw.animate === true, focusEnd: range(pick('focusEnd') ?? .8, 0, 1, 'depthBlur.focusEnd'),
       });
       else if (kind === 'light') Object.assign(effect, {
-        brightness: range(pick('brightness') ?? 1.05, .25, 2, 'light.brightness'),
+        brightness: range(pick('brightness'), .25, 2, 'light.brightness'),
         amount: range(pick('amount') ?? .12, 0, 1, 'light.amount'),
         speed: range(pick('speed') ?? .07, .01, 2, 'light.speed'),
         irregular: range(pick('irregular') ?? .3, 0, 1, 'light.irregular'),
@@ -428,11 +451,17 @@ const wrap = (value: number, origin: number, size: number) => origin + (((value 
 const smooth = (t: number) => { const u = clamp(t, 0, 1); return u * u * (3 - 2 * u); };
 
 export function atmosphereTargetLabel(scene: CameraSceneConfig, effect: AtmosphereEffect): string {
+  const focusLayer = scene.layers.find(layer => layer.id === effect.focusLayerId);
+  if (focusLayer) return focusLayer.name;
   if (effect.target !== 'layers' || !effect.layerIds?.length) return 'Whole scene';
   const names = effect.layerIds
     .map(id => scene.layers.find(layer => layer.id === id)?.name)
     .filter((name): name is string => Boolean(name));
   return names.length ? names.join(', ') : 'Whole scene';
+}
+
+export function atmosphereEffectName(effect: AtmosphereEffect): string {
+  return effect.preset ? atmospherePresets[effect.preset].name : atmosphereNames[effect.kind];
 }
 
 /** The scene-relative window a clip can occupy, used by the timeline and inspector. */
@@ -494,7 +523,7 @@ export function evaluateAtmosphere(scene: CameraSceneConfig, seconds: number, in
       case 'clouds': {
         const period = effect.period ?? 12;
         const phase = TAU * elapsed / period;
-        const periodic = effect.loop !== false || effect.tileable === true;
+        const periodic = atmosphereOscillates(effect);
         const travelX = periodic ? (effect.driftX ?? 12) * .5 * Math.sin(phase) : (effect.driftX ?? 12) * elapsed;
         const travelY = periodic ? (effect.driftY ?? 0) * .5 * Math.sin(phase * .7) : (effect.driftY ?? 0) * elapsed;
         const dim = (effect.opacityVariation ?? .15) * (.5 + .5 * Math.sin(phase + seed));
@@ -526,20 +555,25 @@ export function evaluateAtmosphere(scene: CameraSceneConfig, seconds: number, in
       }
       case 'light': {
         const period = effect.period ?? 12;
-        const wave = .62 * Math.sin(TAU * elapsed / period) + .38 * drift(elapsed * .35, seed);
-        const gain = 1 + (effect.amount ?? .12) * wave * (1 + (effect.irregular ?? .3)) * amount;
+        const noiseTime = elapsed * .35 * ((effect.speed ?? .07) / .07);
+        const wave = .62 * Math.sin(TAU * elapsed / period) + .38 * drift(noiseTime, seed);
+        const variationAmount = effect.amount ?? .12;
+        const irregularity = effect.irregular ?? .3;
+        const variation = variationAmount * wave * (1 + irregularity);
+        const gain = mix(1, Math.max(.05, (effect.brightness ?? 1) * (1 + variation)), amount);
+        const tint = irregularity * Math.min(1, variationAmount / .12) * amount;
         if (effect.target === 'layers') {
           for (const id of scope) {
             const layer = adjust(id);
             layer.brightness *= gain;
-            if (layer.tintAmount < (effect.irregular ?? .3) * .25) {
+            if (layer.tintAmount < tint * .25) {
               layer.tint = effect.color ?? '#ffe6bd';
-              layer.tintAmount = (effect.irregular ?? .3) * .25 * amount;
+              layer.tintAmount = tint * .25;
             }
           }
         } else {
           state.sceneBrightness *= gain;
-          const tintAmount = .12 * (effect.irregular ?? .3) * amount;
+          const tintAmount = .12 * tint;
           if (tintAmount > state.sceneTint.amount) state.sceneTint = { color: effect.color ?? '#ffe6bd', amount: tintAmount };
         }
         break;
@@ -547,9 +581,13 @@ export function evaluateAtmosphere(scene: CameraSceneConfig, seconds: number, in
       case 'depthBlur':
       case 'defocus': {
         const animated = effect.animate === true;
+        const focus = effect.focusLayerId ? depthOf(effect.focusLayerId) : effect.focus ?? .55;
         const progress = effect.kind === 'depthBlur'
-          ? mix(effect.focus ?? .55, effect.focusEnd ?? .8, animated ? smooth(elapsed / effect.duration) : 0)
+          ? mix(focus, effect.focusEnd ?? .8, animated ? smooth(elapsed / effect.duration) : 0)
           : 0;
+        const defocusFade = effect.kind === 'defocus' && animated
+          ? 1 - (effect.amount ?? .4) * smooth(elapsed / effect.duration)
+          : 1;
         for (const id of scope) {
           const depth = depthOf(id);
           let weight: number;
@@ -557,10 +595,11 @@ export function evaluateAtmosphere(scene: CameraSceneConfig, seconds: number, in
             weight = smooth((Math.abs(depth - progress) - (effect.range ?? .22)) / Math.max(.05, effect.falloff ?? 1.2));
           } else {
             const threshold = effect.depthThreshold ?? .78;
-            weight = smooth((depth - threshold) / Math.max(.02, 1 - threshold));
+            const feather = Math.max(.001, Math.max(.02, 1 - threshold) * ((effect.softness ?? .6) / .6));
+            weight = smooth((depth - threshold) / feather);
           }
           if (weight <= 0) continue;
-          const blur = (effect.strength ?? 5) * weight * amount;
+          const blur = (effect.strength ?? 5) * weight * amount * defocusFade;
           adjust(id).blur = Math.max(adjust(id).blur, blur);
         }
         break;
@@ -568,12 +607,15 @@ export function evaluateAtmosphere(scene: CameraSceneConfig, seconds: number, in
       case 'fog': {
         const bands: FogBand[] = [];
         const count = Math.round(effect.bands ?? 2);
+        const driftTime = elapsed * (effect.speed ?? .06) * 4;
+        const liftTime = driftTime * (14 / (effect.period ?? 14));
         for (let band = 0; band < count; band++) {
-          const phase = elapsed * (effect.speed ?? .06) * 4 + band * 3.7;
+          const phase = driftTime + band * 3.7;
+          const liftPhase = (liftTime + band * 3.7) * .7;
           const offset = drift(phase, seed) * (effect.driftX ?? 6) * 6;
           bands.push({
             x: offset,
-            y: (effect.level ?? .72) * scene.height - band * scene.height * .11 + drift(phase * .7, seed + 1) * (effect.driftY ?? -1) * 8,
+            y: (effect.level ?? .72) * scene.height - band * scene.height * .11 + drift(liftPhase, seed + 1) * (effect.driftY ?? -1) * 8,
             width: scene.width * (1.15 + (effect.coverage ?? .8) * .5),
             height: scene.height * (.1 + .24 * (effect.coverage ?? .8)),
             alpha: (effect.opacity ?? .3) * (effect.density ?? .45) * (.72 + .28 * (drift(phase * .3, seed + 2) + 1) / 2) * amount,
@@ -630,12 +672,13 @@ export function evaluateAtmosphere(scene: CameraSceneConfig, seconds: number, in
         const rings: RippleRing[] = [];
         const count = Math.round(effect.rippleCount ?? 3);
         const frame = effectRegionFrame(scene, effect);
+        const spacing = Math.min(effect.rippleSpacing ?? 110, frame.halfWidth * 2 / count);
         for (let index = 0; index < count; index++) {
           const phase = ((elapsed * (effect.rippleSpeed ?? .6) + index / count) % 1 + 1) % 1;
           // Ripple origins are placed along the lower edge in local region space and
           // then carried through the region rotation, so the ring line tilts with it.
           const local = {
-            x: clamp(((index + .5) / count - .5) * frame.halfWidth * 2 + drift(elapsed * .2 + index, seed) * 20,
+            x: clamp((index - (count - 1) / 2) * spacing + drift(elapsed * .2 + index, seed) * 20,
               -frame.halfWidth, frame.halfWidth),
             y: frame.halfHeight * (2 * (.75 + unit(seed, index, 2) * .2) - 1),
           };
@@ -757,15 +800,15 @@ function particleField(scene: CameraSceneConfig, effect: AtmosphereEffect, elaps
 
     if (effect.kind === 'rain') {
       const travel = elapsed * (effect.speed ?? 700) * (.55 + depth * depthSpread * .9);
-      const angle = rad(effect.angle ?? 12);
+      const angle = effect.angle ?? 12;
       // Gravity and the slant stay in output-frame coordinates; only the bounds rotate.
-      const point = confine({ x: base.x + travel * Math.tan(angle), y: base.y + travel }, 'wrap');
+      const point = confine({ x: base.x + travel * Math.tan(rad(angle)), y: base.y + travel }, 'wrap');
       const foreground = unit(seed, index, 7) < (effect.droplets ?? .3);
       particles.push({
         x: point.x, y: point.y,
         size: (effect.streakLength ?? 22) * (foreground ? 2.4 : 1),
         width: (effect.streakWidth ?? 1.4) * (foreground ? 2.6 : 1),
-        opacity: opacity * (.5 + .5 * depthSpread) * (foreground ? 1.2 : .8) * amount,
+        opacity: Math.min(1, opacity * ((effect.opacity ?? .45) / .45) * (.5 + .5 * depthSpread) * (foreground ? 1.2 : .8) * amount),
         rotation: -angle,
       });
       continue;
@@ -774,12 +817,18 @@ function particleField(scene: CameraSceneConfig, effect: AtmosphereEffect, elaps
     if (effect.kind === 'fireflies') {
       const pulse = effect.pulse ?? 2.5;
       const wobble = effect.oscillation ?? .7;
+      const driftTime = elapsed * ((effect.speed ?? 18) / 18);
       const point = confine({
-        x: base.x + Math.sin(TAU * elapsed / pulse + index * 1.7) * 26 * wobble,
-        y: base.y + Math.cos(TAU * elapsed / (pulse * 1.3) + index * 2.3) * 18 * wobble + Math.sin(TAU * elapsed / lifetime + index) * 6,
+        x: base.x + Math.sin(TAU * driftTime / pulse + index * 1.7) * 26 * wobble,
+        y: base.y + Math.cos(TAU * driftTime / (pulse * 1.3) + index * 2.3) * 18 * wobble + Math.sin(TAU * driftTime / lifetime + index) * 6,
       }, 'clamp');
       const glow = .25 + .75 * (.5 + .5 * Math.sin(TAU * elapsed / pulse * 1.6 + index));
-      particles.push({ x: point.x, y: point.y, size: mix(2, effect.size ?? 4, depth) * sizeScale, opacity: opacity * glow * amount, rotation: 0 });
+      particles.push({
+        x: point.x, y: point.y,
+        size: mix(2, effect.size ?? 4, depth) * sizeScale,
+        opacity: Math.min(1, opacity * ((effect.opacity ?? .9) / .9) * glow * amount),
+        rotation: 0,
+      });
       continue;
     }
 
@@ -825,12 +874,13 @@ function mistField(scene: CameraSceneConfig, effect: AtmosphereEffect, elapsed: 
   const frame = effectRegionFrame(scene, effect);
   const count = Math.round(effect.mistCount ?? 24);
   const height = Math.max(1, frame.halfHeight * 2);
+  const spread = frame.halfWidth * ((effect.softness ?? .7) / .7);
   const particles: AtmosphereParticle[] = [];
   for (let index = 0; index < count; index++) {
     const phase = ((elapsed * (effect.mistSpeed ?? 40) / height) + unit(seed, index, 1)) % 1;
     // Rising mist: local y travels from the bottom edge (+half) to the top (-half).
     const local = {
-      x: clamp((unit(seed, index, 2) * 2 - 1) * frame.halfWidth + Math.sin(TAU * phase + index) * 18 * (effect.mistSoftness ?? .7),
+      x: clamp((unit(seed, index, 2) * 2 - 1) * spread + Math.sin(TAU * phase + index) * 18 * (effect.mistSoftness ?? .7),
         -frame.halfWidth, frame.halfWidth),
       y: frame.halfHeight * (1 - 2 * phase),
     };

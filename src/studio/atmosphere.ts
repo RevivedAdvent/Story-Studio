@@ -1,13 +1,14 @@
 import type { CameraSceneConfig } from '../camera/types.ts';
 import { sceneDuration } from '../camera/animation.ts';
 import {
-  atmosphereCatalogue, atmosphereDefaults, atmosphereDescriptions, atmosphereGroupNames, atmosphereNames,
-  atmosphereGroups, atmosphereTargetLabel, regionCompatibleKinds, supportsRegionSelector,
+  atmosphereCatalogue, atmosphereDefaults, atmosphereDescriptions, atmosphereEffectName, atmosphereGroupNames, atmosphereNames,
+  atmosphereGroups, atmosphereOscillates, atmosphereTargetLabel, regionCompatibleKinds, supportsRegionSelector,
   type AtmosphereEffect, type AtmosphereKind,
 } from '../camera/atmosphere.ts';
 import type { RegionGeometry } from '../camera/atmosphere-region.ts';
 import type { AtmosphereRegionSelector } from './atmosphere-region-selector.ts';
 import { bindNumberSteppers, numberFieldHtml } from './number-stepper.ts';
+import { createAtmospherePresetEditor } from './atmosphere-presets.ts';
 
 const escape = (s: string) => s.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!));
 const pct = (value: number) => Math.round(value * 1000) / 10;
@@ -26,11 +27,14 @@ const categoriesOpen = new Map<string, boolean>([['ATMOSPHERE & DEPTH', true]]);
 export function createAtmosphereWorkspace(options: {
   getScene: () => CameraSceneConfig; getSceneKey: () => string; getTime: () => number; seek: (seconds: number) => void;
   commit: (scene: CameraSceneConfig) => Promise<void>; notify: (message: string) => void;
+  preview: (effect?: AtmosphereEffect) => void; getSelection: () => string[];
+  showInspector: () => void; showControls: () => void;
   /** The shared Region Selector tool; the workspace owns its panels, not its geometry. */
   regionSelector: AtmosphereRegionSelector;
 }) {
   let preset: AtmosphereKind | '' = '', editing = '', sceneKey = '';
   const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
+  const quick = createAtmospherePresetEditor({ ...options, render, onPick: () => { preset = ''; editing = ''; } });
 
   /* ---- Reusable section helpers (match Parallax) ---- */
   const basicSection = (body: string) =>
@@ -64,7 +68,7 @@ export function createAtmosphereWorkspace(options: {
     const host = $('atmosphere-categories');
     if (!host) return;
     host.querySelectorAll<HTMLButtonElement>('[data-atmosphere]').forEach(button => {
-      button.onclick = () => { preset = button.dataset.atmosphere as AtmosphereKind; editing = ''; render(); };
+      button.onclick = () => { quick.close(); preset = button.dataset.atmosphere as AtmosphereKind; editing = ''; render(); };
     });
     host.querySelectorAll<HTMLDetailsElement>('.atmosphere-category').forEach(details => {
       details.addEventListener('toggle', () => categoriesOpen.set(details.dataset.category ?? '', details.open));
@@ -75,6 +79,7 @@ export function createAtmosphereWorkspace(options: {
     const cfg = options.getScene();
     if (sceneKey !== options.getSceneKey()) {
       sceneKey = options.getSceneKey(); preset = ''; editing = '';
+      quick.close(false);
       // Each scene keeps its own reusable selection for this session.
       options.regionSelector.refresh();
     }
@@ -83,6 +88,13 @@ export function createAtmosphereWorkspace(options: {
     /* Render the four-category catalogue */
     const catHost = $('atmosphere-categories');
     if (catHost) { catHost.outerHTML = catalogueHtml(); wireCatalogue(); }
+    let presetHost = $('atmosphere-presets');
+    if (!presetHost) {
+      presetHost = document.createElement('section');
+      presetHost.id = 'atmosphere-presets';
+      $('applied-atmosphere').before(presetHost);
+    }
+    quick.renderCatalogue(presetHost);
 
     renderRegionSection();
     renderApplied(cfg);
@@ -96,26 +108,24 @@ export function createAtmosphereWorkspace(options: {
     const effects = [...(cfg.atmosphere ?? [])].sort((a, b) => a.start - b.start || a.id.localeCompare(b.id));
     host.innerHTML = effects.length ? effects.map(effect =>
       `<div class="parallax-item ${editing === effect.id ? 'selected' : ''}">
-        <div><b>${escape(atmosphereNames[effect.kind])}</b><small>${escape(atmosphereGroupNames[atmosphereGroups[effect.kind]])} · ${escape(atmosphereTargetLabel(cfg, effect))} · ${effect.start.toFixed(2)}s + ${effect.duration.toFixed(2)}s${effect.loop !== false ? ' · loop' : ''}</small></div>
+        <div><b>${escape(atmosphereEffectName(effect))}</b><small>${escape(atmosphereGroupNames[atmosphereGroups[effect.kind]])} · ${escape(atmosphereTargetLabel(cfg, effect))} · ${effect.start.toFixed(2)}s + ${effect.duration.toFixed(2)}s${atmosphereOscillates(effect) ? ' · oscillating' : ''}</small></div>
         <div class="parallax-actions"><button type="button" data-atmos-edit="${effect.id}">Edit</button><button type="button" data-atmos-copy="${effect.id}">Duplicate</button><button type="button" data-atmos-delete="${effect.id}">Delete</button></div>
       </div>`).join('') : '<p class="parallax-empty">No atmosphere effects yet. Choose one above.</p>';
     const appliedCount = $('atmosphere-count');
     if (appliedCount) appliedCount.textContent = String(effects.length);
-    host.querySelectorAll<HTMLButtonElement>('[data-atmos-edit]').forEach(button => button.onclick = () => {
-      const effect = cfg.atmosphere?.find(e => e.id === button.dataset.atmosEdit);
-      if (!effect) return;
-      preset = effect.kind; editing = effect.id; render();
-    });
+    host.querySelectorAll<HTMLButtonElement>('[data-atmos-edit]').forEach(button => button.onclick = () => open(button.dataset.atmosEdit!));
     host.querySelectorAll<HTMLButtonElement>('[data-atmos-copy]').forEach(button => button.onclick = () => {
       const effect = cfg.atmosphere?.find(e => e.id === button.dataset.atmosCopy);
       if (!effect) return;
       const copy = { ...structuredClone(effect), id: crypto.randomUUID() };
       const next = structuredClone(cfg);
       next.atmosphere = [...(next.atmosphere ?? []), copy];
-      preset = copy.kind; editing = copy.id; void save(next);
+      quick.close();
+      void save(next).then(() => open(copy.id));
     });
     host.querySelectorAll<HTMLButtonElement>('[data-atmos-delete]').forEach(button => button.onclick = () => {
       if (!confirm('Delete this atmosphere effect?')) return;
+      quick.close();
       const next = structuredClone(cfg);
       next.atmosphere = (next.atmosphere ?? []).filter(effect => effect.id !== button.dataset.atmosDelete);
       if (editing === button.dataset.atmosDelete) editing = '';
@@ -156,7 +166,10 @@ export function createAtmosphereWorkspace(options: {
     toggle.setAttribute('aria-pressed', String(active));
     toggle.classList.toggle('active', active);
     toggle.onclick = () => {
-      if (options.regionSelector.isActive()) options.regionSelector.deactivate();
+      if (options.regionSelector.isActive()) {
+        quick.finishPlacement();
+        options.regionSelector.deactivate();
+      }
       else options.regionSelector.activate();
       render();
     };
@@ -168,7 +181,7 @@ export function createAtmosphereWorkspace(options: {
     const shown = current ?? { x: 0, y: 0, width: 1, height: 1, rotation: 0 };
     /** Percent/degree values keep two decimals without losing the stored value. */
     const value = (input: number) => Math.round(input * 100) / 100;
-    host.innerHTML = `<h3>Region Transform</h3>
+    host.innerHTML = `<h3>${quick.isPlacing() ? 'Place in frame' : 'Region Transform'}</h3>
       <p class="animation-note">${current
         ? 'Drag the region in the preview, or edit the exact values below.'
         : 'Click and drag on the composition to create a region.'}</p>
@@ -207,7 +220,13 @@ export function createAtmosphereWorkspace(options: {
       });
     }
 
-    $('region-done').onclick = () => { options.regionSelector.deactivate(); render(); };
+    $('region-done').onclick = () => {
+      const placing = quick.isPlacing();
+      quick.finishPlacement();
+      options.regionSelector.deactivate();
+      render();
+      if (placing) $('atmos-preset-place').focus({ preventScroll: true });
+    };
     $('region-new').onclick = () => options.regionSelector.newRegion();
     $('region-clear').onclick = () => {
       options.regionSelector.clear();
@@ -222,6 +241,7 @@ export function createAtmosphereWorkspace(options: {
    * the field the user is typing into are preserved.
    */
   function syncRegionUi() {
+    quick.syncRegion();
     const status = options.regionSelector.status();
     const sidebar = $('atmosphere-region-status');
     if (sidebar) sidebar.textContent = status.text;
@@ -327,14 +347,14 @@ export function createAtmosphereWorkspace(options: {
         num('size', 'Glow Size · px', 1, 80),
         num('glow', 'Glow Intensity · %', 0, 100, { scale: 100 }),
         num('opacity', 'Opacity · %', 0, 100, { scale: 100 }),
-        num('speed', 'Drift Speed · px/sec', 0, 100),
+        num('speed', 'Drift Speed · ×', 0, 6, { scale: 1 / 18 }),
         color(),
       ];
       case 'rain': return [
         num('count', 'Rain Amount / Streak Count', 1, 160),
         num('speed', 'Fall Speed · px/sec', 0, 1400),
         num('opacity', 'Opacity · %', 0, 100, { scale: 100 }),
-        num('droplets', 'Foreground Droplets · %', 0, 100, { scale: 100 }),
+        num('droplets', 'Foreground Streaks · %', 0, 100, { scale: 100 }),
         color(),
       ];
       case 'snow': return [
@@ -375,7 +395,7 @@ export function createAtmosphereWorkspace(options: {
         num('softness', 'Edge Softness · %', 0, 100, { scale: 100 }),
         num('driftX', 'Horizontal Drift · px', -60, 60),
         num('driftY', 'Vertical Lift · px', -20, 20),
-        num('period', 'Drift Period · seconds', 1, 120),
+        num('period', 'Vertical Drift Time Scale · seconds', 1, 120),
       ];
       case 'haze': return [
         num('feather', 'Transition Feather · %', 0, 100, { scale: 100 }),
@@ -398,12 +418,12 @@ export function createAtmosphereWorkspace(options: {
         num('focusEnd', 'Ending Focus Plane · %', 0, 100, { scale: 100 }),
       ];
       case 'defocus': return [
-        num('softness', 'Edge Softness · %', 0, 100, { scale: 100 }),
-        check('animate', 'Animate Focus'),
-        num('amount', 'Animation Amount · %', 0, 100, { scale: 100 }),
+        num('softness', 'Depth Transition · %', 0, 100, { scale: 100 }),
+        check('animate', 'Reduce Blur Over Time'),
+        num('amount', 'Blur Reduction at End · %', 0, 100, { scale: 100 }),
       ];
       case 'light': return [
-        num('speed', 'Variation Speed', .01, 2, { step: .01 }),
+        num('speed', 'Irregular Variation Speed · ×', .01 / .07, 2 / .07, { scale: 1 / .07 }),
         num('irregular', 'Irregularity · %', 0, 100, { scale: 100 }),
         num('period', 'Period · seconds', 1, 120),
       ];
@@ -442,7 +462,6 @@ export function createAtmosphereWorkspace(options: {
         num('opacityMin', 'Minimum Opacity · %', 0, 100, { scale: 100 }),
         num('opacityMax', 'Maximum Opacity · %', 0, 100, { scale: 100 }),
         num('oscillation', 'Sideways Sway · %', 0, 100, { scale: 100 }),
-        num('rotationSpeed', 'Ash Rotation Speed · degrees/sec', -360, 360),
         num('lifetime', 'Particle Lifetime · seconds', .5, 60),
         num('depthSpread', 'Depth Spread · %', 0, 100, { scale: 100 }),
         ...region(),
@@ -458,13 +477,12 @@ export function createAtmosphereWorkspace(options: {
       case 'clouds': return [
         num('opacityVariation', 'Opacity Variation · %', 0, 100, { scale: 100 }),
         num('scaleVariation', 'Scale Variation · %', 0, 50, { scale: 100 }),
-        check('tileable', 'Seamless Oscillation'),
         num('sunPeriod', 'Sunlight Period · seconds', 1, 240),
       ];
       case 'waterfall': return [
         num('mistCount', 'Mist Count', 1, 60),
         num('mistSize', 'Mist Size · px', 2, 80),
-        num('mistSoftness', 'Mist Softness · %', 0, 100, { scale: 100 }),
+        num('mistSoftness', 'Mist Wobble · %', 0, 100, { scale: 100 }),
         num('softness', 'Mist Spread · %', 0, 100, { scale: 100 }),
         num('rippleCount', 'Ripple Count', 1, 6),
         num('rippleRadius', 'Ripple Radius · px', 10, 300),
@@ -491,6 +509,7 @@ export function createAtmosphereWorkspace(options: {
       renderRegionInspector(host);
       return;
     }
+    if (quick.renderInspector(host)) return;
     if (!preset) {
       host.innerHTML = '<h3>Atmosphere and visual effects</h3><p class="animation-note">Environmental treatments are evaluated from absolute scene time and rendered by the shared preview. Choose an effect above to add it.</p>';
       return;
@@ -509,7 +528,7 @@ export function createAtmosphereWorkspace(options: {
     const timing = `${subsectionLabel('Timing')}
       ${numberFieldHtml('atmos-start', 'Start · seconds', Number(start.toFixed(3)), 0, duration, 'any', false)}
       ${numberFieldHtml('atmos-duration', 'Duration · seconds', Number(length.toFixed(3)), .01, Number(Math.max(.01, duration - start).toFixed(3)), 'any', false)}
-      <label class="field"><span>Repeats inside the clip</span><input id="atmos-loop" type="checkbox" ${base.loop !== false ? 'checked' : ''}></label>`;
+      ${kind === 'clouds' ? `<label class="field"><span>Oscillate cloud movement</span><input id="atmos-loop" type="checkbox" ${atmosphereOscillates(base) ? 'checked' : ''}></label>` : ''}`;
 
     /* ---- Target mode (for optional/required layer effects) ---- */
     const target = layerOptional.includes(kind) ? `
@@ -582,6 +601,22 @@ export function createAtmosphereWorkspace(options: {
         ${actions}
       </form>`;
 
+    if (kind === 'snow') {
+      const mode = $<HTMLSelectElement>('atmos-mode');
+      const colorField = $('atmos-color').closest('label')!;
+      const syncCharacter = () => { colorField.hidden = mode.value === 'ash'; };
+      mode.addEventListener('change', syncCharacter);
+      syncCharacter();
+    }
+
+    if (kind === 'defocus') {
+      const animate = $<HTMLInputElement>('atmos-animate');
+      const amountField = $('atmos-amount').closest('label')!;
+      const syncAmount = () => { amountField.hidden = !animate.checked; };
+      animate.addEventListener('change', syncAmount);
+      syncAmount();
+    }
+
     if (supportsRegionSelector(kind)) {
       const useRegion = $<HTMLButtonElement>('atmos-use-region');
       if (useRegion) useRegion.onclick = () => importSelectedRegion();
@@ -612,7 +647,13 @@ export function createAtmosphereWorkspace(options: {
         built.id = existing?.id ?? crypto.randomUUID();
         built.start = startValue;
         built.duration = Math.min(durationValue, duration - startValue);
-        built.loop = $<HTMLInputElement>('atmos-loop').checked;
+        if (kind === 'clouds') {
+          const oscillate = $<HTMLInputElement>('atmos-loop').checked;
+          if (oscillate !== atmosphereOscillates(base)) {
+            built.loop = oscillate;
+            built.tileable = false;
+          }
+        }
         if (kind === 'leaves') {
           const texture = $<HTMLSelectElement>('atmos-texture-layer').value || undefined;
           built.textureLayerId = texture;
@@ -692,11 +733,15 @@ export function createAtmosphereWorkspace(options: {
   function open(effectId: string) {
     const effect = (options.getScene().atmosphere ?? []).find(candidate => candidate.id === effectId);
     if (!effect) return;
-    preset = effect.kind; editing = effect.id; render();
+    quick.close();
+    preset = effect.preset ? '' : effect.kind;
+    editing = effect.id;
+    if (effect.preset) quick.open(effect);
+    render();
   }
 
   return {
-    render, updateTime, open,
+    render, updateTime, open, closePreview: quick.close,
     /** Called by the Region Selector whenever the reusable selection changes. */
     syncRegion: syncRegionUi,
     regionCompatible: regionCompatibleKinds,

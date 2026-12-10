@@ -37,27 +37,35 @@ Newer tile wraps, particle systems and warps replace older ones for the same lay
 
 ## Atmosphere and visual effects
 
-Open the **Atmosphere** tab and expand **ATMOSPHERE AND DEPTH** or **NATURE AND WEATHER**. All fourteen effects are stored on the scene as `atmosphere` entries with an id, kind, start, duration, loop flag, seed, target and effect-specific parameters. They reuse the existing layer evaluator, PixiJS renderer, depth model and filter cache; there is no second clock or timeline.
+Open **Atmosphere** and choose an effect from **Atmosphere & Depth**, **Lighting**, **Particles**, or **Weather & Environment**. Each effect saves its own duration, target, and settings in the scene. The preview and MP4 evaluate the same scene time.
 
-**Atmosphere and depth**
+Choose **Low Mist**, **Light Drizzle**, **Fireflies at Dusk**, or **Focus on a Layer** under **Presets** to see the look on your artwork immediately. Adjust the controls in the inspector, use the transport to see motion, and switch off **Preview effect** to compare with your saved scene. Presets cover the whole scene by default. Choose **From playhead** to start the effect at the current time. Use **Place in frame** and **Draw** on Drizzle or Fireflies to position the effect around your artwork. **Apply preset** saves the effect and adds it to Timeline. Open it from Timeline or **Applied Effects** to make changes with the same controls.
 
-- **Ground fog and drifting mist** draws one to four soft translucent bands over the lower scene, inserted between the far and mid artwork planes where possible. Set density, opacity, edge softness, coverage, height, drift and period.
-- **Distant atmospheric haze** desaturates, tints and lifts planes below a depth limit. The transition feather follows the stored Arrange depth; a whole-scene target is supported.
-- **Volumetric-style light rays** is a stylized 2D/2.5D approximation, **not** true volumetric lighting. It draws a bounded fan of additive shafts from an origin with direction, count, width, length, spread, opacity and slow variation.
-- **Dust, pollen and spores** emits seeded particles at several depths with size, opacity, speed, direction, lifetime, irregularity and region controls.
-- **Depth-based blur** adds a focus-plane blur proportional to each plane's distance from a chosen depth, with an in-focus range, falloff and optional animated focus pull. It composes with camera rack focus and is capped at 24 px.
-- **Gentle light variation** slowly modulates scene brightness and optionally tints selected layers, using smooth periodic and seeded noise terms rather than flicker.
-- **Foreground defocus** softens only planes nearer than a depth threshold; the amount can animate over the clip.
+**Atmosphere & Depth**
 
-**Nature and weather**
+- **Ground Fog** draws one to four translucent bands over the lower scene, inserted between the far and mid artwork planes where possible. Set density, opacity, edge softness, coverage, height, and the pace of horizontal and vertical drift.
+- **Atmospheric Haze** desaturates, tints, and lifts planes below a depth limit. Apply it to the scene or selected layers.
+- **Depth Blur** blurs planes based on their distance from the focus plane, with an in-focus range, falloff, and optional focus pull. It composes with camera rack focus.
+- **Foreground Defocus** softens planes nearer than a depth threshold. **Depth Transition** controls how gradually the blur falls off across layers. **Reduce Blur Over Time** lightens the blur toward the clip's end.
 
-- **Leaves / petals drifting** uses a selected layer's artwork as the particle texture. Count, size, opacity, speed, rotation, lifetime, depth spread and region are bounded.
-- **Foliage in wind** rotates selected layers around a pivot with gusts, phase spread and a small secondary push. It does not modify the stored Arrange rotation.
-- **Clouds and sunlight** drifts selected layers with optional periodic oscillation, opacity and scale variation, and dims scene brightness on a separate sunlight period.
-- **Rain / droplets** uses layered angled streaks with depth-dependent speed and an optional foreground droplet amount.
-- **Snow or ash** shares the seeded particle field; ash is slower, dimmer, greyer and rotates.
-- **Fireflies and insects** adds sparse additive glow points with independent pulses and a halo pass.
-- **Waterfall mist / ripples** emits rising mist puffs from a region plus expanding elliptical ripple rings along its lower edge.
+**Lighting**
+
+- **Light Rays** draws a stylized fan of additive shafts from an origin. Set direction, count, width, length, spread, opacity, and variation.
+- **Ambient Light** sets brightness and adds a smooth illumination change to the scene or selected layers. Set brightness to 1× and variation amount to 0% for a neutral result.
+
+**Particles**
+
+- **Floating Dust** emits seeded particles at several depths with size, opacity, speed, direction, lifetime, irregularity, and region controls.
+- **Leaves / Petals** uses a selected layer's artwork as the particle texture. Control count, size, opacity, speed, rotation, lifetime, depth spread, and region.
+- **Fireflies** adds sparse additive glow points with independent pulses and a halo pass. Drift Speed at 0× keeps positions fixed while the lights still pulse.
+
+**Weather & Environment**
+
+- **Wind / Foliage Motion** applies sway, gusts, phase spread, and secondary movement to selected layers.
+- **Clouds & Sunlight** moves selected layers with optional oscillation, opacity variation, and scale variation. The sunlight cycle independently dims the scene.
+- **Rain** uses angled streaks with depth-dependent speed. Adjust opacity, slant, and the proportion of larger foreground streaks.
+- **Snow / Ash** shares the seeded particle field. Snow supports a custom tint and ash uses a muted gray.
+- **Waterfall Mist / Ripples** emits rising mist puffs and places expanding ripple rings near the region's lower edge. Mist Spread controls the plume width. Ripple Spacing sets the distance between ring origins within the region.
 
 ### Place effects with the Region Selector
 
@@ -65,7 +73,7 @@ Open **Region Selector** in the Atmosphere sidebar. Draw a rectangle in the prev
 
 Dust, leaves, fireflies, rain, snow, and waterfall effects support reusable regions. Set **Rendering position** to draw the effect over the composition, at the back, or behind a specific artwork layer. The artwork stack keeps its existing order. The selector remembers the most recent selection for each scene while the workspace is open. Applied effects keep their own regions when the saved project reopens or exports.
 
-Atmosphere clips appear in the main **Timeline** under grouped **Atmosphere**, **Particles**, **Weather** and **Lighting** lanes. Looping clips are striped and labelled; the clip itself remains finite. Bars seek to the clip start, Edit opens the same inspector, Delete removes the effect, and the timing form retimes without changing any other parameter. Expanding or shortening a scene, or changing its frame rate, is rejected when an atmosphere endpoint would fall outside the new scene.
+Atmosphere clips appear in **Timeline** under grouped **Atmosphere & Depth**, **Particles**, **Weather & Environment**, and **Lighting** lanes. A **Clouds & Sunlight** clip is striped when cloud movement is set to oscillate. All atmosphere effects end at their clip boundary. Bars seek to the clip start, Edit opens the same inspector, Delete removes the effect, and the timing form changes start and end times. Scene timing changes are rejected when they would leave an existing effect outside the scene.
 
 Evaluation is random-access and deterministic: every position, opacity and variation derives from the absolute timestamp, the effect seed and fixed-index hashes. There is no `Math.random()`, mutable PRNG state or accumulated frame delta. Particle counts, ray counts, ripple counts and blur are bounded, textures are cached per preview renderer, and sprites, filters and containers are disposed when artboards reload or the scene closes. Malformed effects and references to deleted layers are dropped on load; scene-targeted effects survive with no layers. Atmosphere settings are saved, imported and exported with the project.
 

@@ -18,7 +18,7 @@ import { createArrangeViewport } from './studio/arrange-viewport.ts';
 import { sceneDuration } from './camera/animation.ts';
 import { moveNames } from './camera/moves.ts';
 import { layerEffectNames } from './camera/layer-effects.ts';
-import { atmosphereNames } from './camera/atmosphere.ts';
+import { atmosphereEffectName } from './camera/atmosphere.ts';
 import { icons } from './studio/icons.ts';
 import { bindStudioShell } from './studio/shell.ts';
 import './studio/shell.css';
@@ -43,7 +43,13 @@ let arrangeViewport:ReturnType<typeof createArrangeViewport>|undefined;
 const uid=()=>crypto.randomUUID();
 const parallax=createParallaxWorkspace({getScene:()=>active(),getSceneKey:()=>`${project.id}/${active().id}`,getTime:()=>frame/active().fps,seek:seekTo,getArrangeSelection:selectionIds,notify:toast,commit:commitScene});
 const regionSelector=createAtmosphereRegionSelector({getScene:()=>active(),getSceneKey:()=>`${project.id}/${active().id}`,notify:toast,onChange:()=>atmosphere.syncRegion()});
-const atmosphere=createAtmosphereWorkspace({getScene:()=>active(),getSceneKey:()=>`${project.id}/${active().id}`,getTime:()=>frame/active().fps,seek:seekTo,notify:toast,regionSelector,commit:commitScene});
+const atmosphere=createAtmosphereWorkspace({
+  getScene:()=>active(),getSceneKey:()=>`${project.id}/${active().id}`,getTime:()=>frame/active().fps,
+  seek:seekTo,notify:toast,regionSelector,commit:commitScene,getSelection:selectionIds,
+  preview:effect=>scene?.setAtmospherePreview(effect),
+  showInspector:()=>{shell.setPanel('inspector');$('context-inspector').focus({preventScroll:true});},
+  showControls:()=>shell.setPanel('controls'),
+});
 const animate=createAnimateWorkspace({getScene:()=>active(),getSceneKey:()=>`${project.id}/${active().id}`,getTime:()=>frame/active().fps,getCameraView:()=>scene.getCameraView(),seek:seekTo,openCamera:()=>activateWorkspace('animate', true),openParallax:openParallaxEffect,openAtmosphere:openAtmosphereEffect,notify:toast,commit:commitScene});
 function openParallaxEffect(effectId:string) {
   activateWorkspace('parallax', true);
@@ -72,6 +78,7 @@ function seekTo(seconds:number) {
 }
 function activateWorkspace(next: Workspace, showInspector=false) {
   setPlaying(false);
+  if (workspace==='atmosphere' && next!=='atmosphere') atmosphere.closePreview();
   if (workspace!==next) shell.setPanel(next==='export'?'inspector':'controls');
   workspace=next;
   if (workspace!=='animate') animate.stopPicker();
@@ -288,6 +295,7 @@ async function installScene(nextProject:StoryProject,id:string,nextScene:CameraS
 
   setPlaying(false);
   animate.stopPicker();
+  if (scene) atmosphere.closePreview();
   regionSelector.deactivate();
   scene?.destroy();
   scene=nextScene;
@@ -402,7 +410,7 @@ function timingConflict(cfg:CameraSceneConfig,end:number) {
   const clips=[
     ...(cfg.cameraMoves??[]).map(m=>({id:m.id,kind:'move',name:moveNames[m.type],end:m.start+m.duration})),
     ...(cfg.layerEffects??[]).map(e=>({id:e.id,kind:'effect',name:layerEffectNames[e.kind],end:e.start+e.duration})),
-    ...(cfg.atmosphere??[]).map(e=>({id:e.id,kind:'atmos',name:atmosphereNames[e.kind],end:e.start+e.duration})),
+    ...(cfg.atmosphere??[]).map(e=>({id:e.id,kind:'atmos',name:atmosphereEffectName(e),end:e.start+e.duration})),
     ...(cfg.animationTracks??[]).map(t=>({id:'',kind:'',name:`Animation track · ${t.property}`,end:Math.max(...t.keyframes.map(k=>k.timeSeconds))})),
   ];
   return clips.find(clip=>clip.end>end+1e-9);

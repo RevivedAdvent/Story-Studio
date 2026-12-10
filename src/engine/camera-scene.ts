@@ -1,5 +1,6 @@
 import { Application, Assets, BlurFilter, ColorMatrixFilter, Container, PerspectiveMesh, Sprite, Texture, type Filter, type ColorMatrix } from 'pixi.js';
-import { compileCamera } from '../camera/evaluate.ts';
+import { compileCamera, evaluateSceneAtTime } from '../camera/evaluate.ts';
+import { validateAtmosphere, type AtmosphereEffect } from '../camera/atmosphere.ts';
 import { layerCorners, projectedLayerInfo, projectLayerCorners, projectLayerPoint, projectLayers } from '../camera/project.ts';
 import { calibration, isNeutralCamera } from '../camera/virtual-projection.ts';
 import { focusBlur } from '../camera/advanced-moves.ts';
@@ -9,16 +10,24 @@ import { createAtmosphereView } from './atmosphere-view.ts';
 import { clamp, finite } from '../camera/easing.ts';
 import type { CameraSceneConfig } from '../camera/types.ts';
 
-function tintMatrix(brightness:number,tint:number,amount:number,desaturate:number):ColorMatrix{
-  const [lr,lg,lb]=[.2126,.7152,.0722],s=1-desaturate;
-  const tr=((tint>>16)&255)/255,tg=((tint>>8)&255)/255,tb=(tint&255)/255;
-  const row=(base:number,color:number)=>((1-amount)*(s*base+(1-s)*(base===lr?1:0))+amount*color)*brightness;
+function tintMatrix(brightness: number, tint: number, amount: number, desaturate: number): ColorMatrix {
+  const [lr, lg, lb] = [.2126, .7152, .0722];
+  const red = ((tint >> 16) & 255) / 255;
+  const green = ((tint >> 8) & 255) / 255;
+  const blue = (tint & 255) / 255;
+  // Mix each original channel with luminance for desaturation or tint.
+  // Gain alone scales RGB without introducing any luminance mixing.
+  const original = brightness * (1 - amount) * (1 - desaturate);
+  const gray = brightness * (1 - amount) * desaturate;
+  const r = gray + brightness * amount * red;
+  const g = gray + brightness * amount * green;
+  const b = gray + brightness * amount * blue;
   return [
-    row(lr,tr),s*lg*(1-amount)*brightness,s*lb*(1-amount)*brightness,0,0,
-    s*lr*(1-amount)*brightness,row(lg,tg),s*lb*(1-amount)*brightness,0,0,
-    s*lr*(1-amount)*brightness,s*lg*(1-amount)*brightness,row(lb,tb),0,0,
-    0,0,0,1,0,
-  ] as ColorMatrix;
+    original + r * lr, r * lg, r * lb, 0, 0,
+    g * lr, original + g * lg, g * lb, 0, 0,
+    b * lr, b * lg, original + b * lb, 0, 0,
+    0, 0, 0, 1, 0,
+  ];
 }
 
 export interface Coverage { uncoveredPixels: number; fullyTransparentPixels: number; minAlpha: number; bounds: { x:number;y:number;width:number;height:number } | null }
@@ -38,6 +47,7 @@ export async function loadArtwork(layer: CameraSceneConfig['layers'][number]) {
 
 export async function createCameraScene(host: HTMLElement, input: CameraSceneConfig, { deferMount = false } = {}) {
   let core = compileCamera(input), config = core.config();
+  let atmospherePreview: CameraSceneConfig | undefined;
   const readback=document.createElement('canvas');readback.width=config.width;readback.height=config.height;
   const context=readback.getContext('2d',{willReadFrequently:true});if(!context)throw new Error('PNG export requires a 2D canvas context');
   const app = new Application();
@@ -160,7 +170,10 @@ export async function createCameraScene(host: HTMLElement, input: CameraSceneCon
   function disposeParticles(index: number) {
     particleViews[index]?.forEach(view => view.destroy()); particleViews[index] = [];
   }
-  function renderTime(seconds:number){state=core.evaluateTime(seconds,intensity);frame=seconds*config.fps;
+  function renderTime(seconds:number){state=atmospherePreview
+      ? evaluateSceneAtTime(atmospherePreview,seconds,intensity)
+      : core.evaluateTime(seconds,intensity);
+    frame=seconds*config.fps;
     const base=projectLayers(config,state), camera=state.virtualCamera, cal=calibration(config.width,config.height);
     const perspective=!isNeutralCamera(camera,cal);
     transforms=base.map((pose,i)=>{
@@ -270,7 +283,21 @@ export async function createCameraScene(host: HTMLElement, input: CameraSceneCon
     if(next.width!==config.width||next.height!==config.height){throw new Error('Scene composition size changes require recreating renderer');}
     const changed=next.layers.length!==config.layers.length||next.layers.some((l,i)=>l.id!==config.layers[i].id||l.asset!==config.layers[i].asset);
     if(changed)await loadLayers(next.layers);
-    core=candidate;config=next;renderTime(Math.min(frame/next.fps,next.totalFrames/next.fps));
+    core=candidate;config=next;atmospherePreview=undefined;renderTime(Math.min(frame/next.fps,next.totalFrames/next.fps));
+  }
+  function setAtmospherePreview(effect?: AtmosphereEffect) {
+    if (effect) {
+      const saved = config.atmosphere ?? [];
+      const atmosphere = saved.some(item => item.id === effect.id)
+        ? saved.map(item => item.id === effect.id ? effect : item)
+        : [...saved, effect];
+      atmospherePreview = { ...config, atmosphere };
+      validateAtmosphere(atmospherePreview);
+    } else {
+      if (!atmospherePreview) return;
+      atmospherePreview = undefined;
+    }
+    renderTime(Math.min(frame / config.fps, config.totalFrames / config.fps));
   }
   function destroy() {
     resizeObserver.disconnect();
@@ -293,7 +320,7 @@ export async function createCameraScene(host: HTMLElement, input: CameraSceneCon
     destroy();
     throw error;
   }
-  return {app,mount,renderFrame,renderTime,capture,setConfig,
+  return {app,mount,renderFrame,renderTime,capture,setConfig,setAtmospherePreview,
     setIntensity(value:number){intensity=clamp(finite(value,'intensity'),0,1);renderTime(frame/config.fps);},
     setVisible(id:string,visible:boolean){const index=config.layers.findIndex(l=>l.id===id);if(index<0)throw new Error(`Unknown layer ${id}`);config.layers[index].visible=visible;sprites[index].visible=visible;renderTime(frame/config.fps);},
     getCameraView:()=>({x:0,y:0,scale:1,virtualCamera:state.virtualCamera}),

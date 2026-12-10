@@ -19,6 +19,21 @@
 #atmosphere-inspector input[type=checkbox]{width:auto}
 #atmosphere-inspector select{width:100%;max-width:230px}
 #atmosphere-clock{font-size:11px;color:var(--muted);letter-spacing:0}
+#atmosphere-presets .panel-heading{margin:0 0 8px}
+.atmosphere-preset-list{display:grid;gap:5px;margin-bottom:14px}
+.atmosphere-preset-list .camera-card{padding:8px 10px}
+.atmosphere-preset-list .camera-card[aria-pressed=true]{border-color:var(--accent);background:var(--surface-selected)}
+.atmosphere-preset-editor form{display:grid;gap:12px;margin-top:14px}
+.atmosphere-preset-editor .row-actions{display:flex;flex-wrap:wrap;gap:6px;margin:2px 0 0}
+.atmosphere-preset-editor .row-actions .primary-action{flex:1 1 auto}
+.atmosphere-preset-placement{display:grid;gap:8px}
+.atmosphere-preset-placement>button{justify-self:start}
+#atmosphere-inspector .atmosphere-preset-editor .field{margin:0}
+#atmosphere-inspector .atmosphere-preset-editor .field select{min-width:0;max-width:100%}
+#atmosphere-inspector .atmosphere-preset-preview{display:flex;justify-content:flex-start;align-items:center}
+.atmosphere-preset-adjustment{display:grid;grid-template-columns:1fr auto;align-items:center;gap:4px 10px}
+.atmosphere-preset-adjustment output{font-variant-numeric:tabular-nums;color:var(--muted)}
+#atmosphere-inspector .atmosphere-preset-adjustment input{grid-column:1/-1;width:100%;margin:0;accent-color:var(--gold);min-height:24px}
 .timeline-group-label{font-size:10px;letter-spacing:1.4px;color:#aab7a0;margin:8px 0 2px;padding-left:2px}
 .timeline-bar.atmosphere{background:#8fa8b5;border-color:#c4d8e0}
 .timeline-bar.atmosphere:hover{background:#b4cbd5}

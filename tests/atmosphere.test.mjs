@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createScene } from '../src/studio/project.ts';
 import { validateScene } from '../src/camera/validate.ts';
 import {
-  atmosphereCatalogue, atmosphereDescriptions, atmosphereGroups, atmosphereNames, atmosphereWindow,
+  atmosphereCatalogue, atmosphereDescriptions, atmosphereGroups, atmosphereNames, atmosphereOscillates, atmosphereWindow,
   evaluateAtmosphere,
 } from '../src/camera/atmosphere.ts';
 
@@ -115,6 +115,67 @@ test('snow and ash differ without changing determinism', () => {
   assert.notEqual(field(snow).color, field(ash).color);
   assert.notDeepEqual(field(snow).particles[0], field(ash).particles[0]);
   assert.deepEqual(field(ash), field(evaluated('snow', 2, { mode: 'ash' })), 'ash is deterministic too');
+});
+
+test('rain and firefly opacity survive validation and can hide particles entirely', () => {
+  for (const kind of ['rain', 'fireflies']) {
+    const scene = authored(kind, { opacity: 0 });
+    assert.equal(scene.atmosphere[0].opacity, 0, `${kind} stores the chosen opacity`);
+    assert.ok(evaluateAtmosphere(scene, 2).overlays[0].particles.every(particle => particle.opacity === 0));
+    assert.ok(evaluated(kind, 2, { opacity: 1 }).overlays[0].particles.some(particle => particle.opacity > 0));
+  }
+
+  const rain = evaluated('rain', 2, { opacity: 1, angle: 45 }).overlays[0].particles;
+  assert.ok(rain.every(particle => particle.rotation === -45), 'streak rotation uses the same degrees as the renderer');
+  const fireflies = (time, speed) => evaluated('fireflies', time, { speed }).overlays[0].particles.map(({ x, y }) => ({ x, y }));
+  assert.deepEqual(fireflies(2, 0), fireflies(3, 0), 'zero drift speed freezes position');
+  assert.notDeepEqual(fireflies(2, 18), fireflies(3, 18), 'positive drift speed moves particles');
+});
+
+test('fog vertical timing leaves horizontal drift intact, and waterfall controls spread the overlays', () => {
+  const fast = evaluated('fog', 2.4, { period: 1 }).overlays[0].bands;
+  const slow = evaluated('fog', 2.4, { period: 120 }).overlays[0].bands;
+  assert.deepEqual(fast.map(band => band.x), slow.map(band => band.x));
+  assert.notDeepEqual(fast.map(band => band.y), slow.map(band => band.y));
+
+  const waterfall = (softness, rippleSpacing) => evaluated('waterfall', 2, { softness, rippleSpacing }).overlays;
+  const [narrowMist, tightRipples] = waterfall(0, 10);
+  const [wideMist, looseRipples] = waterfall(1, 400);
+  const span = points => Math.max(...points.map(point => point.x)) - Math.min(...points.map(point => point.x));
+  assert.ok(span(wideMist.particles) > span(narrowMist.particles));
+  assert.ok(span(looseRipples.rings) > span(tightRipples.rings));
+});
+
+test('cloud motion recognizes both current and legacy oscillation flags', () => {
+  const linear = authored('clouds', { loop: false, tileable: false, layerIds: ['near'] });
+  const legacyOscillation = authored('clouds', { loop: false, tileable: true, layerIds: ['near'] });
+  assert.equal(atmosphereOscillates(linear.atmosphere[0]), false);
+  assert.equal(atmosphereOscillates(legacyOscillation.atmosphere[0]), true);
+  assert.equal(atmosphereOscillates(authored('fog', { loop: true }).atmosphere[0]), false);
+  assert.notEqual(evaluateAtmosphere(linear, 3).layers.near.x, evaluateAtmosphere(legacyOscillation, 3).layers.near.x);
+});
+
+test('ambient light respects neutral settings and can brighten or darken its target', () => {
+  for (const target of ['scene', 'layers']) {
+    const light = (brightness, amount, speed = .07) => evaluated('light', 2.4, { brightness, amount, speed, target, layerIds: ['near'] });
+    const gain = state => target === 'scene' ? state.sceneBrightness : state.layers.near.brightness;
+    const tint = state => target === 'scene' ? state.sceneTint.amount : state.layers.near.tintAmount;
+    assert.equal(gain(light(1, 0)), 1, `${target} gain is neutral`);
+    assert.equal(tint(light(1, 0)), 0, `${target} has no tint when variation is zero`);
+    assert.equal(gain(light(.5, 0)), .5);
+    assert.equal(gain(light(1.5, 0)), 1.5);
+    assert.notEqual(gain(light(1, .2, .01)), gain(light(1, .2, 2)));
+  }
+});
+
+test('foreground defocus controls transition and blur reduction without affecting far planes', () => {
+  const defocus = (time, softness, animate, amount) => evaluated('defocus', time, { target: 'scene', strength: 8, softness, animate, amount });
+  assert.ok(defocus(3, 0, false, 1).layers.near.blur > defocus(3, 1, false, 1).layers.near.blur);
+  assert.equal(defocus(1, .6, true, 1).layers.near.blur, 8);
+  assert.equal(defocus(5, .6, true, 1).layers.near.blur, 0);
+  assert.equal(defocus(5, .6, true, .5).layers.near.blur, 4);
+  assert.equal(defocus(5, .6, false, 1).layers.near.blur, 8, 'a disabled fade stays static');
+  assert.equal(defocus(3, 0, false, 1).layers.far.blur, 0);
 });
 
 test('haze only treats distant planes and depth blur only treats planes away from focus', () => {

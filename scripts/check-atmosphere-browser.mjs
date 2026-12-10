@@ -143,6 +143,103 @@ try {
   const fallback = await state();
   assert.equal(fallback.atmosphere.overlays[0].renderPosition, 'foreground', 'a deleted behind-layer reference falls back safely');
 
+  // Use opaque plates and contrasting effects to check actual compositing pixels.
+  const [backplate, cover, coloredPlate] = await page.evaluate(({ width, height }) => {
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const context = canvas.getContext('2d');
+    return ['#303030', '#606060', '#985224'].map(color => {
+      context.fillStyle = color;
+      context.fillRect(0, 0, width, height);
+      return canvas.toDataURL('image/png');
+    });
+  }, { width, height });
+  const plates = [
+    { id: 'backplate', name: 'Backplate', asset: backplate, depth: .1, order: 0 },
+    { id: 'cover', name: 'Opaque cover', asset: cover, depth: .9, order: 1 },
+  ];
+  const covered = { ...config, layers: plates };
+  const exposed = { ...config, layers: [plates[0], { ...plates[1], visible: false }] };
+  const frameHash = async seconds => { await render(seconds); return hash(); };
+  await set(covered);
+  const coveredFrame = await frameHash(1.5);
+  await set(exposed);
+  const exposedFrame = await frameHash(1.5);
+  assert.notEqual(coveredFrame, exposedFrame, 'the opaque plate changes the neutral frame');
+
+  const occludedEffects = [
+    at('fog', { density: 1, opacity: .9 }),
+    at('dust', { count: 100, sizeMin: 12, sizeMax: 24, renderPosition: 'behindLayer', renderBehindLayerId: 'cover' }),
+    at('waterfall', { mistSize: 40, mistOpacity: 1, rippleOpacity: 1, renderPosition: 'behindLayer', renderBehindLayerId: 'cover' }),
+  ];
+  for (const effect of occludedEffects) {
+    await set({ ...exposed, atmosphere: [effect] });
+    assert.notEqual(await frameHash(1.5), exposedFrame, `${effect.kind} is visible when the covering plate is hidden`);
+    await set({ ...covered, atmosphere: [effect] });
+    for (const seconds of [1.5, 1.5, 3.6, .2, 1.5, 1.5]) {
+      assert.equal(await frameHash(seconds), coveredFrame, `${effect.kind} stays under the opaque plate at ${seconds}s`);
+    }
+  }
+
+  // Two active instances of an effect must both contribute to the same frame.
+  for (const kind of ['fog', 'rays']) {
+    const appearance = kind === 'fog' ? { density: 1, opacity: .8 } : { angle: -45, opacity: .5 };
+    const first = at(kind, { ...appearance, id: `${kind}-first`, color: '#ff0000' });
+    const second = at(kind, { ...appearance, id: `${kind}-second`, color: '#00ff00' });
+    await set({ ...exposed, atmosphere: [first] });
+    const firstFrame = await frameHash(1.5);
+    await set({ ...exposed, atmosphere: [second] });
+    const secondFrame = await frameHash(1.5);
+    await set({ ...exposed, atmosphere: [first, second] });
+    const both = await frameHash(1.5);
+    assert.notEqual(firstFrame, exposedFrame, `the first ${kind} renders on its own`);
+    assert.notEqual(secondFrame, exposedFrame, `the second ${kind} renders on its own`);
+    assert.notEqual(both, firstFrame, `the second ${kind} contributes while both are active`);
+    assert.notEqual(both, secondFrame, `the first ${kind} contributes while both are active`);
+    assert.equal(await frameHash(1.5), both, `overlapping ${kind} stay stable at a repeated timestamp`);
+  }
+
+  const editableFog = at('fog', { density: 1, opacity: .9 });
+  await set({ ...exposed, atmosphere: [{ ...editableFog, softness: 0 }] });
+  const hardFog = await frameHash(1.5);
+  await set({ ...exposed, atmosphere: [{ ...editableFog, softness: 1 }] });
+  const softFog = await frameHash(1.5);
+  assert.notEqual(hardFog, exposedFrame, 'the fog with hard edges is visible');
+  assert.notEqual(softFog, exposedFrame, 'the fog with soft edges is visible');
+  assert.notEqual(softFog, hardFog, 'Fog Edge Softness changes rendered pixels');
+
+  const colored = { ...config, layers: [{ ...plates[0], asset: coloredPlate }] };
+  const readCenter = () => page.evaluate(() => {
+    const source = document.querySelector('#canvas-host canvas');
+    const sample = document.createElement('canvas');
+    sample.width = sample.height = 1;
+    const context = sample.getContext('2d');
+    context.drawImage(source, source.width / 2, source.height / 2, 1, 1, 0, 0, 1, 1);
+    return Array.from(context.getImageData(0, 0, 1, 1).data.slice(0, 3));
+  });
+  await set(colored);
+  await render(1.5);
+  const unlit = await readCenter();
+  const light = at('light', { brightness: 1.4, amount: 0, irregular: 0, color: '#ffffff' });
+  await set({ ...colored, atmosphere: [light] });
+  await render(1.5);
+  const lit = await readCenter();
+  assert.ok(lit.every((channel, index) => channel > unlit[index]), 'white Ambient Light increases brightness in each channel');
+  assert.ok(lit[0] > lit[1] && lit[1] > lit[2], 'white Ambient Light preserves the artwork’s non-neutral hue');
+
+  // Leave the first region clip inactive long enough for its renderer slot to be released.
+  const dustAppearance = { count: 55, sizeMin: 30, sizeMax: 40, opacityMin: .8, opacityMax: .9 };
+  const early = at('dust', { ...dustAppearance, id: 'early-dust', color: '#ff0000', duration: 2 });
+  const late = at('dust', { ...dustAppearance, id: 'late-dust', color: '#0000ff', start: .5 });
+  await set({ ...covered, atmosphere: [late, early] });
+  const reverseOrder = await frameHash(1.5);
+  await set({ ...covered, atmosphere: [early, late] });
+  const compositionOrder = await frameHash(1.5);
+  assert.notEqual(compositionOrder, reverseOrder, 'overlapping particles visibly respect authored order');
+  for (let frame = 0; frame < 10; frame++) await render(3 + frame / 24);
+  assert.equal(await frameHash(1.5), compositionOrder, 'seeking back restores order after the active effect set changes');
+
   // Phase 2: workspace authoring, timeline integration and persistence.
   const studio = await runtime.browser.newPage({ viewport: { width: 1500, height: 1000 } });
   studio.on('pageerror', e => errors.push(e.message));
@@ -204,9 +301,9 @@ try {
     leaves: ['direction', 'lifetime', 'drift', 'depthSpread', 'regionX', 'regionY', 'regionWidth', 'regionHeight', 'texture-layer', 'seed'],
     fireflies: ['lifetime', 'pulse', 'depthSpread'],
     rain: ['angle', 'streakLength', 'streakWidth', 'depthSpread', 'regionX', 'regionY', 'regionWidth', 'regionHeight', 'seed'],
-    snow: ['opacityMin', 'opacityMax', 'oscillation', 'rotationSpeed', 'lifetime', 'depthSpread', 'regionX', 'regionY', 'regionWidth', 'regionHeight', 'seed'],
+    snow: ['opacityMin', 'opacityMax', 'oscillation', 'lifetime', 'depthSpread', 'regionX', 'regionY', 'regionWidth', 'regionHeight', 'seed'],
     foliage: ['phase', 'spread', 'movement', 'pivotX', 'pivotY'],
-    clouds: ['opacityVariation', 'scaleVariation', 'tileable', 'sunPeriod'],
+    clouds: ['opacityVariation', 'scaleVariation', 'sunPeriod'],
     waterfall: ['mistCount', 'mistSize', 'mistSoftness', 'softness', 'rippleCount', 'rippleRadius', 'rippleSpeed', 'rippleSpacing', 'regionX', 'regionY', 'regionWidth', 'regionHeight'],
   };
   for (const kind of kinds) {
@@ -215,6 +312,7 @@ try {
     assert.equal(await studio.locator('#atmosphere-inspector .parallax-settings').first().isVisible(), true, `${kind} shows Basic settings immediately`);
     assert.equal(await studio.locator('#atmosphere-inspector .parallax-advanced').count(), 1, `${kind} has an Advanced settings section`);
     assert.equal(await studio.locator('#atmosphere-inspector .parallax-advanced[open]').count(), 0, `${kind} keeps Advanced settings collapsed by default`);
+    assert.equal(await studio.locator('#atmosphere-inspector #atmos-loop').count(), kind === 'clouds' ? 1 : 0, `${kind} only offers oscillation where it changes movement`);
     for (const key of basicFields[kind]) {
       assert.equal(await studio.locator(`#atmosphere-inspector .parallax-settings #atmos-${key}`).count(), 1, `${kind} shows ${key} in Basic settings`);
       assert.equal(await studio.locator(`#atmosphere-inspector .parallax-advanced-body #atmos-${key}`).count(), 0, `${kind} does not duplicate ${key} in Advanced`);
@@ -583,6 +681,89 @@ try {
   assert.equal(await overlayHidden(), true);
 
   await studio.close();
+
+  // Preset drafts share the canvas renderer but are never stored until Apply.
+  const presets = await runtime.browser.newPage({ viewport: { width: 1440, height: 900 } });
+  presets.on('pageerror', error => errors.push(error.message));
+  await presets.goto(runtime.url);
+  await presets.waitForFunction(() => window.cameraStudio?.ready);
+  const now = new Date().toISOString();
+  const presetProject = {
+    schemaVersion: 1, id: 'presets-project', title: 'Preset story', createdAt: now, updatedAt: now,
+    settings: { width, height, fps: 24 }, scenes: [config],
+  };
+  await presets.locator('#project-file').setInputFiles({
+    name: 'presets.story.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(presetProject)),
+  });
+  const projectReady = () => presets.waitForFunction(id => window.cameraStudio.getState().config.id === id, config.id);
+  await projectReady();
+  const openAtmosphere = () => presets.locator('[data-tab=atmosphere]').click();
+  const picture = () => presets.evaluate(() => {
+    window.cameraStudio.renderTime(1.5);
+    return window.cameraStudio.capture().png;
+  });
+  const committedPresets = () => presets.evaluate(() => window.cameraStudio.getState().config.atmosphere ?? []);
+  await openAtmosphere();
+  const before = await picture();
+  const picks = [
+    ['low-mist', 'fog'], ['light-drizzle', 'rain'],
+    ['fireflies-at-dusk', 'fireflies'], ['focus-on-a-layer', 'depthBlur'],
+  ];
+  for (const [key, kind] of picks) {
+    await presets.locator(`[data-atmos-preset="${key}"]`).click();
+    assert.equal(await presets.locator('#atmosphere-inspector .parallax-advanced').count(), 0);
+    const painted = await picture();
+    assert.notEqual(painted, before, `${key} previews immediately on the real scene`);
+    assert.deepEqual(await committedPresets(), [], `${key} is not committed by previewing`);
+    await presets.locator('#atmos-preset-preview').uncheck();
+    assert.equal(await picture(), before);
+    await presets.locator('#atmos-preset-preview').check();
+    assert.equal(await picture(), painted);
+    if (kind === 'depthBlur') {
+      await presets.locator('#atmos-preset-layer').selectOption('l0');
+      assert.notEqual(await picture(), painted, 'choosing a named target adjusts the blur in the preview');
+    }
+    await presets.locator('#atmos-preset-cancel').click();
+    assert.equal(await picture(), before);
+  }
+
+  await presets.locator('[data-atmos-preset=fireflies-at-dusk]').click();
+  const unadjusted = await picture();
+  await presets.locator('#atmos-preset-opacity').fill('50');
+  assert.notEqual(await picture(), unadjusted, 'adjustments preview on input');
+  await presets.locator('#atmos-preset-place').click();
+  assert.ok(await presets.locator('#region-width').isEnabled(), 'initial region supports keyboard adjustment');
+  await presets.locator('#region-width').fill('60');
+  await presets.locator('#region-done').click();
+  assert.equal(await presets.locator('#atmos-preset-opacity').inputValue(), '50');
+  await presets.locator('#atmos-preset-draw').selectOption('layer:l3');
+  await presets.locator('#atmos-preset-timing').selectOption('playhead');
+  const readyToApply = await picture();
+  await presets.getByRole('button', { name: 'Apply preset' }).click();
+  await presets.waitForFunction(() => window.cameraStudio.getState().config.atmosphere?.length === 1);
+  const [effect] = await committedPresets();
+  assert.equal(effect.preset, 'fireflies-at-dusk');
+  assert.equal(effect.opacity, .5);
+  assert.equal(effect.start, 1.5);
+  assert.equal(effect.renderBehindLayerId, 'l3');
+  assert.ok(Math.abs(effect.regionWidth - .6) < 1e-5);
+  assert.equal(await picture(), readyToApply);
+  await presets.locator('#save').click();
+  await presets.getByText('Saved locally', { exact: true }).waitFor();
+  await presets.reload();
+  await presets.waitForFunction(() => window.cameraStudio?.ready);
+  await projectReady();
+  await presets.locator('[data-tab=effects]').click();
+  const savedPreset = presets.locator('.timeline-row').filter({ hasText: 'Fireflies at Dusk' });
+  await savedPreset.getByRole('button', { name: 'Edit Fireflies at Dusk' }).click();
+  assert.equal(await presets.locator('#atmos-preset-opacity').inputValue(), '50');
+  await presets.locator('#atmos-preset-opacity').fill('0');
+  assert.notEqual(await picture(), readyToApply);
+  await presets.locator('[data-tab=arrange]').click();
+  await openAtmosphere();
+  assert.equal(await presets.locator('#atmos-preset-form').count(), 0);
+  assert.equal(await picture(), readyToApply, 'leaving restores the saved effect');
+  await presets.close();
 
   assert.deepEqual(errors, []);
   console.log('atmosphere browser checks passed');

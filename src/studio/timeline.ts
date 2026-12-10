@@ -2,7 +2,7 @@ import type { CameraSceneConfig } from '../camera/types.ts';
 import { sceneDuration } from '../camera/animation.ts';
 import { moveNames, type CameraMove } from '../camera/moves.ts';
 import { layerEffectNames, type LayerEffect } from '../camera/layer-effects.ts';
-import { atmosphereGroupNames, atmosphereGroups, atmosphereGroupOrder, atmosphereNames, atmosphereTargetLabel, type AtmosphereEffect } from '../camera/atmosphere.ts';
+import { atmosphereEffectName, atmosphereGroupNames, atmosphereGroups, atmosphereGroupOrder, atmosphereOscillates, atmosphereTargetLabel, type AtmosphereEffect } from '../camera/atmosphere.ts';
 
 const escape = (s:string) => s.replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]!));
 const display = (n:number) => String(Number(n.toPrecision(12)));
@@ -39,9 +39,13 @@ export function renderTimeline(options:{
     ${effects.map(e=>`<div class="timeline-row effect-list-item" data-effect="${escape(e.id)}"><div class="timeline-name"><b>${layerEffectNames[e.kind]}</b><small>Parallax · ${escape(e.layerIds.map(id=>scene.layers.find(l=>l.id===id)?.name??'layer').join(', '))} · ${display(e.start)}s – ${display(e.start+e.duration)}s</small></div>
       ${bar(e.start,e.start+e.duration,layerEffectNames[e.kind],true)}
       ${timingForm('data-effect-timing',e.id,layerEffectNames[e.kind],e.start,e.start+e.duration,clipActions('effect-',e.id,layerEffectNames[e.kind]))}</div>`).join('')}
-    ${atmosphere.map((e,index)=>`${index===0||atmosphereGroups[atmosphere[index-1].kind]!==atmosphereGroups[e.kind]?`<div class="timeline-group-label">${escape(atmosphereGroupNames[atmosphereGroups[e.kind]].toUpperCase())}</div>`:''}<div class="timeline-row effect-list-item atmosphere-row" data-atmos="${escape(e.id)}"><div class="timeline-name"><b>${escape(atmosphereNames[e.kind])}</b><small>${escape(atmosphereGroupNames[atmosphereGroups[e.kind]])} · ${escape(atmosphereTargetLabel(scene,e))} · ${display(e.start)}s – ${display(e.start+e.duration)}s${e.loop!==false?' · loop':''}</small></div>
-      <div class="timeline-lane"><span class="timeline-playhead"></span><button type="button" class="timeline-bar atmosphere${e.loop!==false?' loop':''}" data-seek="${e.start}" style="left:${e.start/duration*100}%;width:${e.duration/duration*100}%" title="${escape(atmosphereNames[e.kind])}: ${display(e.start)}s to ${display(e.start+e.duration)}s" aria-label="Seek to ${escape(atmosphereNames[e.kind])} start at ${display(e.start)} seconds"></button></div>
-      ${timingForm('data-atmos-timing',e.id,atmosphereNames[e.kind],e.start,e.start+e.duration,clipActions('atmos-',e.id,atmosphereNames[e.kind]))}</div>`).join('')}
+    ${atmosphere.map((e,index)=>{
+      const oscillates = atmosphereOscillates(e);
+      const name = atmosphereEffectName(e);
+      return `${index===0||atmosphereGroups[atmosphere[index-1].kind]!==atmosphereGroups[e.kind]?`<div class="timeline-group-label">${escape(atmosphereGroupNames[atmosphereGroups[e.kind]].toUpperCase())}</div>`:''}<div class="timeline-row effect-list-item atmosphere-row" data-atmos="${escape(e.id)}"><div class="timeline-name"><b>${escape(name)}</b><small>${escape(atmosphereGroupNames[atmosphereGroups[e.kind]])} · ${escape(atmosphereTargetLabel(scene,e))} · ${display(e.start)}s – ${display(e.start+e.duration)}s${oscillates?' · oscillating':''}</small></div>
+      <div class="timeline-lane"><span class="timeline-playhead"></span><button type="button" class="timeline-bar atmosphere${oscillates?' loop':''}" data-seek="${e.start}" style="left:${e.start/duration*100}%;width:${e.duration/duration*100}%" title="${escape(name)}: ${display(e.start)}s to ${display(e.start+e.duration)}s" aria-label="Seek to ${escape(name)} start at ${display(e.start)} seconds"></button></div>
+      ${timingForm('data-atmos-timing',e.id,name,e.start,e.start+e.duration,clipActions('atmos-',e.id,name))}</div>`;
+    }).join('')}
     ${legacy.map(t=>`<div class="timeline-row legacy-row"><div class="timeline-name"><b>${escape(t.name)}</b><small>${display(t.start)}s – ${display(t.end)}s</small></div>${bar(t.start,t.end,t.name,false)}<span class="timeline-legacy-note">Legacy track · read-only</span></div>`).join('')}
     ${!moves.length&&!effects.length&&!atmosphere.length&&!legacy.length?'<p class="timeline-empty">No movements yet. Add camera movements, layer effects or atmosphere in their workspaces.</p>':''}
     </div></div>`;
